@@ -29,9 +29,9 @@ python src/collect_arb.py
 python -m unittest discover -s tests
 ```
 
-La clave opcional de arb.sh debe proporcionarse mediante la variable de entorno `ARB_API_KEY`, nunca en el código ni en Git. El acceso anónimo funciona sin clave. Véase [documentación oficial](https://arb.sh/mcp).
+La clave opcional de arb.sh se puede ingresar de forma oculta con `python src/collect_arb.py --key-prompt` o mediante la variable de entorno `ARB_API_KEY`. Nunca colocarla en el código ni en Git. El acceso anónimo funciona sin clave. Véase [documentación oficial](https://arb.sh/mcp).
 
-Los datos quedan locales bajo `data/`, excluidos de Git. El modo continuo se habilitará una vez validada la captura única. La carpeta local creada antes de clonar debe conservarse: contiene la primera captura.
+Los datos quedan locales bajo `data/`, excluidos de Git. El modo `--watch` repite cada 20 minutos con clave (432 POST como máximo estimado por 24 horas de operación normal) o cada 180 minutos sin clave (48 POST). Se contabilizan conservadoramente todos los POST en una ventana móvil local de 24 horas, incluso fallos; límites 450 y 48 respectivamente. El presupuesto es compartido entre modos. No incluye consultas externas al recolector. El modo continuo se detiene ante un fallo o Ctrl+C; no es todavía un servicio de Windows ni se reinicia automáticamente. Validar primero una captura autenticada. Conservar el respaldo local de la primera captura.
 
 ## Documentación
 

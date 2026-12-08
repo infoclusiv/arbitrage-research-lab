@@ -10,6 +10,14 @@ class CollectorTests(unittest.TestCase):
         self.assertEqual(c.decode_response('{"id":1,"result":{}}', "application/json", 1)["id"], 1)
     def test_sse(self):
         self.assertEqual(c.decode_response('data: {"id":2,"result":{}}\n\n', "text/event-stream", 2)["id"], 2)
+    def test_custom_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "budget.db"
+            c.reserve(db, 1)
+            with self.assertRaises(RuntimeError):
+                c.reserve(db, 1)
+            db.unlink()  # Must work even on Windows after a rejected reservation.
+
     def test_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "budget.db"
