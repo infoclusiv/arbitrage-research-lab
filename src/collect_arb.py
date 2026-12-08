@@ -7,6 +7,11 @@ from contextlib import closing
 import json
 import sqlite3
 import urllib.request
+import urllib.error
+import http.client
+from email.utils import parsedate_to_datetime
+from dataclasses import dataclass
+from datetime import timedelta
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +23,48 @@ TARGETS = ("arbitrage_ideas", "best_funding_pairs", "best_price_gaps")
 LIMIT = 48
 KEY_LIMIT = 450
 
+
+class BudgetExhausted(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class CaptureResult:
+    code: int
+    retryable: bool = False
+    minimum_delay: float = 0
+
+
+def failure_policy(exc, interval):
+    if isinstance(exc, BudgetExhausted):
+        return CaptureResult(1, True, interval)
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code == 429 or exc.code == 408 or 500 <= exc.code <= 599:
+            delay = interval if exc.code == 429 else 0
+            retry_after = exc.headers.get('Retry-After') if exc.headers else None
+            if retry_after:
+                try:
+                    delay = max(delay, int(retry_after))
+                except ValueError:
+                    try:
+                        date = parsedate_to_datetime(retry_after)
+                        delay = max(delay, (date - datetime.now(timezone.utc)).total_seconds())
+                    except (TypeError, ValueError, OverflowError):
+                        pass
+            return CaptureResult(1, True, delay)
+        return CaptureResult(1)
+    if isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException)):
+        return CaptureResult(1, True)
+    return CaptureResult(1)
+
+
+def next_delay(result, consecutive_failures, interval):
+    if result.code == 0:
+        return interval
+    # Back off on repeated failures; never ignore a longer Retry-After.
+    return max(result.minimum_delay, min(max(interval, 3600), 60 * 2 ** min(max(consecutive_failures - 1, 0), 6)))
+
+
 def reserve(db, limit=LIMIT):
     now = datetime.now(timezone.utc).timestamp()
     with closing(sqlite3.connect(db, timeout=15)) as conn, conn:
@@ -25,7 +72,7 @@ def reserve(db, limit=LIMIT):
         conn.execute("BEGIN IMMEDIATE")
         count = conn.execute("SELECT count(*) FROM requests WHERE ts > ?", (now - 86400,)).fetchone()[0]
         if count >= limit:
-            raise RuntimeError("Local rolling request budget exhausted")
+            raise BudgetExhausted("Local rolling request budget exhausted")
         conn.execute("INSERT INTO requests VALUES (?)", (now,))
 
 def decode_response(raw, content_type, request_id):
@@ -73,6 +120,7 @@ def collect(api_key=""):
         if request_id is not None and (obj.get("id") != request_id or "result" not in obj):
             raise ValueError("Invalid RPC response")
         return obj
+    outcome = CaptureResult(1)
     status = {"started_at": datetime.now(timezone.utc).isoformat(), "complete": False, "access": "key" if api_key else "anonymous", "tools": {}}
     try:
         init = call("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "arbitrage-research-lab", "version": "0.1.0"}}, 1, "initialize.json")
@@ -88,7 +136,14 @@ def collect(api_key=""):
             status["tools"][name] = "received"
             print("RECEIVED", name)
         status["complete"] = all(status["tools"].get(t) == "received" for t in TARGETS)
+        if status["complete"]:
+            outcome = CaptureResult(0)
     except Exception as exc:
+        outcome = failure_policy(exc, 1200 if api_key else 10800)
+        status["error_type"] = type(exc).__name__
+        status["retryable"] = outcome.retryable
+        if isinstance(exc, urllib.error.HTTPError):
+            status["http_status"] = exc.code
         detail = str(exc)
         if api_key:
             detail = detail.replace(api_key, "[REDACTED]")
@@ -98,12 +153,37 @@ def collect(api_key=""):
         status["finished_at"] = datetime.now(timezone.utc).isoformat()
         save("capture_status.json", status)
         print("FILES:", out)
-    return 0 if status["complete"] else 1
+    return outcome
+
+def watch_loop(api_key, watch, interval, capture=None, sleep=None):
+    capture = capture or collect
+    sleep = sleep or time.sleep
+    completed = failed = consecutive = 0
+    while True:
+        result = capture(api_key)
+        if result.code == 0:
+            completed += 1
+            consecutive = 0
+        else:
+            failed += 1
+            consecutive += 1
+        print(f"SESSION: {completed} complete / {failed} incomplete", flush=True)
+        if not watch or (result.code and not result.retryable):
+            if watch and result.code:
+                print("Non-retryable failure. Inspect capture_status.json.", flush=True)
+            return result.code
+        wait = next_delay(result, consecutive, interval)
+        next_at = datetime.now().astimezone() + timedelta(seconds=wait)
+        if result.code:
+            print("Temporary failure; starting a new capture after backoff.", flush=True)
+        print(f"NEXT: {next_at:%Y-%m-%d %H:%M:%S %z} (in {wait:.0f} seconds). Ctrl+C to stop.", flush=True)
+        sleep(wait)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--key-prompt", action="store_true", help="Read key without echo; never save it")
-    parser.add_argument("--watch", action="store_true", help="Repeat captures until Ctrl+C or failure")
+    parser.add_argument("--watch", action="store_true", help="Repeat captures; recover from transient failures")
     args = parser.parse_args()
     api_key = (getpass.getpass("arb.sh key (hidden): ") if args.key_prompt else os.environ.get("ARB_API_KEY", "")).strip()
     if args.key_prompt and not api_key:
@@ -113,12 +193,7 @@ def main():
     delay = 20 * 60 if api_key else 180 * 60
     print("ACCESS:", "key" if api_key else "anonymous", flush=True)
     try:
-        while True:
-            result = collect(api_key)
-            if result or not args.watch:
-                return result
-            print(f"Next capture in {delay // 60} minutes. Ctrl+C to stop.", flush=True)
-            time.sleep(delay)
+        return watch_loop(api_key, args.watch, delay)
     except KeyboardInterrupt:
         print("Stopped by user.")
         return 130
