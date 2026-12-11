@@ -1,0 +1,7 @@
+[Unit]
+Description=Arbitrage Research Lab derived index rebuild
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/arbitrage-research-lab
+ExecStart=/usr/bin/python3 %h/projects/arbitrage-research-lab/src/normalize_arb.py

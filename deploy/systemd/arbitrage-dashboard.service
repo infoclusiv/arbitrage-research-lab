@@ -1,0 +1,12 @@
+[Unit]
+Description=Arbitrage Research Lab local dashboard
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/arbitrage-research-lab
+ExecStart=/usr/bin/python3 %h/projects/arbitrage-research-lab/src/dashboard.py
+Restart=on-failure
+RestartSec=10s
+
+[Install]
+WantedBy=default.target

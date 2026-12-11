@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh arbitrage research index every five minutes
+
+[Timer]
+OnStartupSec=30s
+OnUnitInactiveSec=5min
+Unit=arbitrage-index.service
+
+[Install]
+WantedBy=timers.target
