@@ -1,5 +1,6 @@
 """Local read-only dashboard for the research index; no exchange or MCP calls."""
 import argparse
+import venue_dashboard as vd
 import json
 import sqlite3
 from contextlib import closing
@@ -78,7 +79,8 @@ def history(db, params):
         FROM ranked WHERE rn=1 AND asset=? AND long_venue=? AND short_venue=? AND tool=? AND kind=?
         ORDER BY started_utc DESC LIMIT 500""",values)
 
-def handler(db):
+def handler(db, venue_db=None):
+    venue_db = venue_db or ROOT / 'data' / 'venue_books.sqlite3'
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,body,mime):
             self.send_response(status)
@@ -95,6 +97,10 @@ def handler(db):
             try:
                 if p.path=="/":
                     self.send(200,HTML.read_bytes(),"text/html; charset=utf-8")
+                elif p.path=="/venues":
+                    self.send(200,vd.HTML.read_bytes(),"text/html; charset=utf-8")
+                elif p.path=="/api/venues":
+                    self.api(200,vd.snapshot(venue_db,parse_qs(p.query)))
                 elif p.path=="/api/snapshot":
                     self.api(200,snapshot(db))
                 elif p.path=="/api/history":
@@ -110,10 +116,11 @@ def handler(db):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--db",type=Path,default=ROOT/"data"/"research.sqlite3")
+    p.add_argument("--venue-db",type=Path,default=ROOT/"data"/"venue_books.sqlite3")
     p.add_argument("--port",type=int,default=8765)
     a=p.parse_args()
     # Local access only. No authentication or TLS provided.
-    with ThreadingHTTPServer(("127.0.0.1",a.port),handler(a.db)) as server:
+    with ThreadingHTTPServer(("127.0.0.1",a.port),handler(a.db,a.venue_db)) as server:
         print(f"Dashboard: http://127.0.0.1:{a.port}",flush=True)
         try:
             server.serve_forever()
