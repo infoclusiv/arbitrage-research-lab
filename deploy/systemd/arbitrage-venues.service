@@ -1,0 +1,15 @@
+[Unit]
+Description=Arbitrage Research Lab public venue monitor
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/arbitrage-research-lab
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/projects/arbitrage-research-lab/src/watch_venues.py --watch
+Restart=on-abnormal
+RestartSec=60
+KillSignal=SIGINT
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
